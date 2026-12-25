@@ -67,3 +67,23 @@ or set PLAYWRIGHT_PACKAGE to an already-installed compatible Playwright package
 directory. This tool only opens Dzen Studio and reads structural inventories
 on operator request. It does not automate login or publication. Keep the
 profile and inventory private in local/. Python remains the publishing engine.
+
+## GTMBE queue / master table bridge
+
+The existing GTMBE pipeline can write owner-authored long-form article JSON
+records (same content_id convention, exact article approval digest) into
+local/inbox/. Do not feed it the short Threads owner_reviews queue verbatim.
+The default command only plans work and exports platform receipts:
+
+    python queue_bridge.py
+    python queue_bridge.py --mode draft
+    GTMBE_DZEN_AUTOPUBLISH=true python queue_bridge.py --mode publish
+    python queue_bridge.py --mode verify
+
+Each non-plan run processes at most one qualifying record. Add --content-id
+to limit it to a particular article. Unknown attempt states and changed
+digests are held for human reconciliation. The JSON receipt file
+local/master-receipts.json uses content_id, platform, workflow_status,
+live_url and provider_post_id; candidate_url is distinct from a verified
+live_url. This is a local bridge, not an already-connected live master table
+or cron job. Do not enable schedules until the authenticated E2E test passes.

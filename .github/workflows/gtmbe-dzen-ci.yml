@@ -1,0 +1,53 @@
+name: GTMBE Dzen Publisher QA
+on:
+  pull_request:
+    paths:
+      - 'gtmbe-dzen-publisher/**'
+      - '.github/workflows/gtmbe-dzen-ci.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'gtmbe-dzen-publisher/**'
+  workflow_dispatch:
+jobs:
+  unit:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r gtmbe-dzen-publisher/requirements.txt
+      - run: python -m playwright install --with-deps chromium
+      - run: python -m unittest discover -s gtmbe-dzen-publisher/tests -v
+      - run: python gtmbe-dzen-publisher/publisher.py digest --article gtmbe-dzen-publisher/article.example.json
+  inspector:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: gtmbe-dzen-publisher
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm install --no-save playwright
+      - run: npx playwright install --with-deps chromium
+      - run: node tests/test_inspector.cjs
+  mac-launchagent:
+    runs-on: macos-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m unittest discover -s gtmbe-dzen-publisher/tests -p test_mac_runner.py -v
+      - run: |
+          python gtmbe-dzen-publisher/prepare_mac.py --local "$RUNNER_TEMP/dzen-runner"
+          plutil -lint "$RUNNER_TEMP/dzen-runner/launchagents/com.gtmbe.dzen.runner.plist"

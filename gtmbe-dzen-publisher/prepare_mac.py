@@ -31,7 +31,7 @@ def prepare(local, python=sys.executable, interval=300):
     plist=local/"launchagents"/(LABEL+".plist")
     data={
         "Label":LABEL,
-        "ProgramArguments":[str(Path(python).resolve()),str(ROOT/"mac_runner.py"),"--local",str(local)],
+        "ProgramArguments":[str(Path(python).absolute()),str(ROOT/"mac_runner.py"),"--local",str(local)],
         "WorkingDirectory":str(ROOT),
         "RunAtLoad":True,
         "StartInterval":interval,

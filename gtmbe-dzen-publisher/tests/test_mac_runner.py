@@ -36,6 +36,14 @@ class MacRunnerTests(unittest.TestCase):
         self.assertEqual(json.loads((self.local/"runner.json").read_text())["mode"],"monitor")
         self.assertIn("--local",value["ProgramArguments"])
 
+    def test_prepare_preserves_virtualenv_interpreter_path(self):
+        bin_dir=self.local/'fake-venv'/'bin'
+        bin_dir.mkdir(parents=True)
+        virtual=bin_dir/'python'
+        virtual.symlink_to(sys.executable)
+        plist=prepare(self.local,python=str(virtual))
+        self.assertEqual(plistlib.loads(plist.read_bytes())['ProgramArguments'][0],str(virtual.absolute()))
+
     def test_prepare_preserves_existing_settings(self):
         self.settings(mode="draft",draft_calibrated=True)
         prepare(self.local)

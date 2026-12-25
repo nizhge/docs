@@ -15,6 +15,7 @@ import json
 import os
 from pathlib import Path
 import ssl
+import signal
 import subprocess
 import sys
 
@@ -82,7 +83,33 @@ def choose_action(plan, settings):
     return None
 
 
-def run_tick(local, *, probe_func=probe, runner=subprocess.run):
+def run_bounded(command, *, env, stdout, stderr, timeout, check):
+    """Terminate only the newly started private worker process group on timeout.
+    Otherwise queue_bridge's publisher subprocess could outlive its parent."""
+    with subprocess.Popen(command, env=env, stdout=stdout, stderr=stderr,
+                          start_new_session=True) as child:
+        try:
+            code=child.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(child.pid,signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+            try:
+                child.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                try:
+                    os.killpg(child.pid,signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                child.wait()
+            raise
+        if check and code:
+            raise subprocess.CalledProcessError(code,command)
+        return subprocess.CompletedProcess(command,code)
+
+
+def run_tick(local, *, probe_func=probe, runner=run_bounded):
     local = Path(local).resolve()
     local.mkdir(parents=True, exist_ok=True, mode=0o700)
     status_path = local/"runner-status.json"

@@ -1,0 +1,23 @@
+name: GTMBE Dzen Publisher QA
+on:
+  pull_request:
+    paths:
+      - 'gtmbe-dzen-publisher/**'
+      - '.github/workflows/gtmbe-dzen-ci.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'gtmbe-dzen-publisher/**'
+  workflow_dispatch:
+jobs:
+  unit:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m unittest discover -s gtmbe-dzen-publisher/tests -v
+      - run: python gtmbe-dzen-publisher/publisher.py digest --article gtmbe-dzen-publisher/article.example.json

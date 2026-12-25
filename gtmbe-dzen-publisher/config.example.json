@@ -1,0 +1,22 @@
+{
+  "verified_on": null,
+  "expected_channel": "GTMBE",
+  "selectors": {
+    "channel": null,
+    "new_article": null,
+    "article_type": null,
+    "title": null,
+    "body": null,
+    "cover_open": null,
+    "cover_input": null,
+    "cover_confirm": null,
+    "cover_preview": null,
+    "save_draft": null,
+    "draft_saved": null,
+    "publish": null,
+    "publish_confirm": null,
+    "published_link": null,
+    "public_title": null,
+    "public_body": null
+  }
+}

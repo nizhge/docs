@@ -29,6 +29,8 @@ Fill local/config.json with observed, unique CSS selectors and record the verifi
     python publisher.py digest --article local/article.json
     python publisher.py draft --article local/article.json
 
+The test suite includes a synthetic Chromium editor fixture with all network calls intercepted; success there does not prove compatibility with the live editor.
+
 Draft mode is a real draft creation, not a public post. It checks channel identity, text parity, structural formatting, presence of a requested cover preview, and a positive save state. It stores the draft URL in local/ledger.json. It does not click Publish. A single persistent profile and persistent ledger are mandatory for scheduled runs.
 
 After inspecting the completed draft and approving the exact title, HTML and cover digest, set approval_state=approved and approved_sha256 to the output from digest; enable GTMBE_DZEN_AUTOPUBLISH=true for the configured process. Then:

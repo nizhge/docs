@@ -1,0 +1,73 @@
+"""Offline, synthetic Studio UI. This is not the real Dzen DOM."""
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+from urllib.parse import urlparse
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from publisher import Studio, inspect_dom, load_article, run_article
+from playwright.sync_api import sync_playwright
+
+HOME = """<!doctype html><div id=channel>GTMBE</div>
+<button id=new onclick="location.href='/studio/editor/fixture'">New article</button>"""
+EDITOR = """<!doctype html><div id=channel>GTMBE</div>
+<input id=title><div id=body contenteditable=true style='min-height:80px;border:1px solid'></div>
+<button id=save>Save draft</button><div id=saved hidden>Saved</div>
+<button id=publish>Publish</button><button id=confirm hidden>Confirm publication</button>
+<script>
+const title=document.querySelector('#title'), body=document.querySelector('#body');
+const existing=JSON.parse(localStorage.getItem('draft') || 'null');
+if(existing){title.value=existing.title;body.innerHTML=existing.html;document.querySelector('#saved').hidden=false;}
+document.querySelector('#save').onclick=()=>{
+    localStorage.setItem('draft',JSON.stringify({title:title.value,html:body.innerHTML}));
+    document.querySelector('#saved').hidden=false;
+};
+document.querySelector('#publish').onclick=()=>document.querySelector('#confirm').hidden=false;
+document.querySelector('#confirm').onclick=()=>location.href='/studio/result';
+</script>"""
+RESULT = """<!doctype html><a id=published href='https://dzen.ru/a/fixture'>Article</a>"""
+PUBLIC = """<!doctype html><h1>Fixture title</h1><article>Hello world.</article>"""
+
+
+class ChromiumFixtureTest(unittest.TestCase):
+    def test_full_flow(self):
+        cfg = {"expected_channel": "GTMBE", "verified_on": "synthetic fixture only",
+               "selectors": {"channel": "#channel", "new_article": "#new", "title": "#title",
+                             "body": "#body", "save_draft": "#save", "draft_saved": "#saved",
+                             "publish": "#publish", "publish_confirm": "#confirm",
+                             "published_link": "#published", "public_title": "h1", "public_body": "article"}}
+        pages = {"/studio": HOME, "/studio/editor/fixture": EDITOR, "/studio/result": RESULT, "/a/fixture": PUBLIC}
+        with tempfile.TemporaryDirectory() as tmp, sync_playwright() as pw:
+            browser = pw.chromium.launch(headless=True)
+            ctx = browser.new_context()
+            # All requests are fulfilled locally from fixtures or aborted. No real Dzen traffic.
+            def route(r):
+                u = urlparse(r.request.url)
+                if u.scheme == "https" and u.hostname == "dzen.ru" and u.path in pages:
+                    r.fulfill(status=200, content_type="text/html", body=pages[u.path])
+                else:
+                    r.abort()
+            ctx.route("**/*", route)
+            ctx.grant_permissions(["clipboard-read","clipboard-write"], origin="https://dzen.ru")
+            page = ctx.new_page()
+            page.goto("https://dzen.ru/studio")
+            self.assertTrue(any(x.get("id")=="new" for x in inspect_dom(page)))
+            source = Path(tmp)/"article.json"
+            source.write_text(json.dumps({"content_id":"fixture", "origin":"owner",
+                                         "title":"Fixture title", "body_html":"<p>Hello world.</p>"}))
+            article=load_article(source)
+            ledger=Path(tmp)/"ledger.json"
+            studio=Studio(page,cfg)
+            result=run_article(studio,article,cfg,ledger,"draft")
+            self.assertEqual(result["status"],"DRAFT_VERIFIED")
+            self.assertEqual(page.url,"https://dzen.ru/studio/editor/fixture")
+            approved={**article,"approval_state":"approved","approved_sha256":article["sha256"]}
+            with patch.dict(os.environ, {"GTMBE_DZEN_AUTOPUBLISH":"true"}):
+                result=run_article(studio,approved,cfg,ledger,"publish")
+            self.assertEqual(result["status"],"PUBLISHED_VERIFIED")
+            self.assertEqual(result["live_url"],"https://dzen.ru/a/fixture")
+            browser.close()

@@ -17,7 +17,7 @@ from pathlib import Path
 import re
 import tempfile
 from html.parser import HTMLParser
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urljoin
 
 STUDIO = "https://dzen.ru/studio"
 ALLOWED_TAGS = {"p", "h2", "h3", "ul", "ol", "li", "strong", "b", "em", "i",
@@ -36,6 +36,13 @@ def checked_dzen_url(url, *, article=False):
     if article and not re.fullmatch(r"/a/[A-Za-z0-9_-]+/?", p.path):
         raise ValueError("Expected canonical Dzen article permalink")
     return url
+
+
+def canonical_public_url(raw, base=STUDIO):
+    if not isinstance(raw, str) or not raw.strip():
+        raise ValueError("No canonical article link observed")
+    url = checked_dzen_url(urljoin(base, raw), article=True)
+    return "https://dzen.ru" + urlparse(url).path.rstrip("/")
 
 
 class ArticleHTML(HTMLParser):
@@ -119,15 +126,31 @@ def load_article(path):
             "cover_digest": cover_digest, "sha256": digest}
 
 
-def load_config(path):
+def load_config(path, mode):
     cfg = json.loads(Path(path).read_text(encoding="utf-8"))
-    if not cfg.get("verified_on") or not norm(cfg.get("expected_channel", "")):
+    if not cfg.get("verified_on") or not isinstance(cfg.get("expected_channel"), str) or not norm(cfg["expected_channel"]):
         raise ValueError("Live selector calibration and expected channel are required")
-    keys = ("channel", "new_article", "title", "body", "draft_saved", "publish",
-            "published_link", "public_title", "public_body")
-    if any(not isinstance(cfg.get("selectors", {}).get(k), str) or
-           not cfg["selectors"][k].strip() for k in keys):
-        raise ValueError("Incomplete calibrated selector map")
+    keys = {
+        "draft": ("channel", "new_article", "title", "body", "draft_saved"),
+        "publish": ("channel", "title", "body", "publish", "publish_confirm",
+                    "public_visibility", "published_link", "public_title", "public_body"),
+        "verify": ("public_title", "public_body"),
+    }[mode]
+    selectors = cfg.get("selectors", {})
+    if any(not isinstance(selectors.get(k), str) or not selectors[k].strip() for k in keys):
+        raise ValueError("Incomplete calibrated selector map for " + mode)
+    if mode != "verify":
+        checked_dzen_url(cfg.get("home_url", STUDIO))
+        if not isinstance(cfg.get("draft_url_pattern"), str) or not cfg["draft_url_pattern"]:
+            raise ValueError("Calibrate a specific editor URL pattern before writing drafts")
+        re.compile(cfg["draft_url_pattern"])
+        if cfg.get("cover_stage", "editor") not in {"editor", "publish_dialog"}:
+            raise ValueError("Unsupported cover stage")
+        if selectors.get("preview_open") and not all(selectors.get(k) for k in ("preview_title", "preview_body", "preview_close")):
+            raise ValueError("Incomplete preview calibration")
+    if mode == "publish" and (not isinstance(cfg.get("expected_public_visibility"), str)
+                              or not norm(cfg["expected_public_visibility"])):
+        raise ValueError("Calibrate public audience before enabling publication")
     return cfg
 
 
@@ -186,9 +209,11 @@ def approved_for_publish(article):
 
 
 class Studio:
-    def __init__(self, page, cfg):
+    def __init__(self, page, cfg, public_page_factory=None):
         self.page = page
         self.cfg = cfg
+        # Main supplies an anonymous second browser for public verification.
+        self.public_page_factory = public_page_factory or page.context.new_page
 
     def control(self, key, *, hidden=False):
         selector = self.cfg["selectors"].get(key)
@@ -205,12 +230,13 @@ class Studio:
         if self.cfg["selectors"].get(key):
             self.control(key).click()
 
-    def verify_channel(self):
-        actual = norm(self.control("channel").inner_text())
+    def verify_channel(self, *, editor=False):
+        key = "editor_channel" if editor and self.cfg["selectors"].get("editor_channel") else "channel"
+        actual = norm(self.control(key).inner_text())
         if actual != norm(self.cfg["expected_channel"]):
             raise ValueError("Unexpected Dzen channel; refusing to write")
 
-    def verify_body(self, article):
+    def verify_body(self, article, *, verify_cover=True):
         title = self.control("title")
         body = self.control("body")
         # Input, textarea, contenteditable, or text in the verified DOM.
@@ -228,7 +254,7 @@ class Studio:
             [x.tagName, x.tagName === 'A' ? x.getAttribute('href') : ''])""")
         if actual != expected:
             raise ValueError("Formatting or links changed; inspect editor before proceeding")
-        if article["cover_path"]:
+        if article["cover_path"] and verify_cover:
             self.control("cover_preview")
 
     def paste_html(self, article):
@@ -244,39 +270,86 @@ class Studio:
         self.page.keyboard.press("ControlOrMeta+a")
         self.page.keyboard.press("ControlOrMeta+v")
 
+    def check_draft_url(self, url):
+        checked_dzen_url(url)
+        # Require an operator-observed full path pattern; never accept Studio root/landing.
+        path = urlparse(url).path
+        home_path = urlparse(self.cfg.get("home_url", STUDIO)).path
+        if path.rstrip("/") == home_path.rstrip("/") or not re.fullmatch(self.cfg["draft_url_pattern"], path):
+            raise ValueError("URL is not a calibrated unique draft route")
+        return url
+
+    def upload_cover(self, article):
+        # The digest prevents a changed local image from silently replacing the approved file.
+        if hashlib.sha256(article["cover_path"].read_bytes()).hexdigest() != article["cover_digest"]:
+            raise ValueError("Cover file changed after article digest")
+        self.optional_click("cover_open")
+        self.control("cover_input", hidden=True).set_input_files(str(article["cover_path"]))
+        self.optional_click("cover_confirm")
+        self.control("cover_preview")
+
+    def verify_preview(self, article):
+        # Only when calibrated: this is an editor preview control, not a publish action.
+        if self.cfg["selectors"].get("preview_open"):
+            self.control("preview_open").click()
+            for key, expected in (("preview_title", article["title"]), ("preview_body", article["body_text"])):
+                if norm(self.control(key).inner_text()) != expected:
+                    raise ValueError("Preview content differs from article")
+            self.control("preview_close").click()
+
     def create_draft(self, article):
         self.control("new_article").click()
         self.optional_click("article_type")
-        self.control("title").fill(article["title"])
+        self.verify_channel(editor=True)
+        # The Dzen editor is reported to use two contenteditable controls.
+        # Insert body first, then title: filling title can scroll the body out of view.
         self.paste_html(article)
-        if article["cover_path"]:
-            self.optional_click("cover_open")
-            self.control("cover_input", hidden=True).set_input_files(str(article["cover_path"]))
-            self.optional_click("cover_confirm")
-        self.verify_body(article)
+        self.control("title").fill(article["title"])
+        cover_in_editor = self.cfg.get("cover_stage", "editor") == "editor"
+        if article["cover_path"] and cover_in_editor:
+            self.upload_cover(article)
+        self.verify_body(article, verify_cover=cover_in_editor)
+        self.verify_preview(article)
         self.optional_click("save_draft")
         self.control("draft_saved")
-        # Do not accept generic Studio root as a unique draft URL.
-        url = checked_dzen_url(self.page.url)
-        if urlparse(url).path.rstrip("/") == "/studio":
-            raise ValueError("No unique draft URL; manual reconciliation required")
+        url = self.check_draft_url(self.page.url)
+        # Reopen the saved route: the visible save badge alone is not proof of durability.
+        self.page.goto(url, wait_until="domcontentloaded")
+        self.check_draft_url(self.page.url)
+        self.verify_channel(editor=True)
+        self.verify_body(article, verify_cover=cover_in_editor)
         return url
 
-    def publish_draft(self, article, draft_url, before_final):
-        self.page.goto(checked_dzen_url(draft_url), wait_until="domcontentloaded")
-        self.verify_channel()
-        self.verify_body(article)
+    def submit_draft(self, article, draft_url, before_final):
+        self.page.goto(self.check_draft_url(draft_url), wait_until="domcontentloaded")
+        self.check_draft_url(self.page.url)
+        self.verify_channel(editor=True)
+        cover_in_editor = self.cfg.get("cover_stage", "editor") == "editor"
+        self.verify_body(article, verify_cover=cover_in_editor)
+        self.verify_preview(article)
         # Persist the attempt before any click that might publish.
         before_final()
         self.control("publish").click()
-        self.optional_click("publish_confirm")
-        link = self.control("published_link").get_attribute("href")
-        checked_dzen_url(link, article=True)
-        # A second read-only page validates the canonical article, not a toast.
-        public = self.page.context.new_page()
+        # No automatic terms acceptance or uncalibrated modal dismissal.
+        self.optional_click("public_visibility_select")
+        if norm(self.control("public_visibility").inner_text()) != norm(self.cfg["expected_public_visibility"]):
+            raise ValueError("Public audience selection could not be verified")
+        if article["cover_path"] and not cover_in_editor:
+            self.upload_cover(article)
+        self.control("publish_confirm").click()
+        # Some implementations land on the permalink, others show an article anchor.
         try:
-            public.goto(link, wait_until="domcontentloaded")
-            checked_dzen_url(public.url, article=True)
+            return canonical_public_url(self.page.url)
+        except ValueError:
+            link = self.control("published_link").get_attribute("href")
+            return canonical_public_url(link, self.page.url)
+
+    def verify_public(self, article, link):
+        public = self.public_page_factory()
+        try:
+            public.goto(canonical_public_url(link), wait_until="domcontentloaded")
+            if canonical_public_url(public.url) != canonical_public_url(link):
+                raise ValueError("Public article redirected to a different URL")
             for key, expected in (("public_title", article["title"]), ("public_body", article["body_text"])):
                 loc = public.locator(self.cfg["selectors"][key])
                 loc.first.wait_for(state="visible", timeout=20000)
@@ -284,7 +357,6 @@ class Studio:
                     raise ValueError("Public article verification failed: " + key)
         finally:
             public.close()
-        return link
 
 
 def run_article(studio, article, cfg, state_path, mode):
@@ -297,13 +369,28 @@ def run_article(studio, article, cfg, state_path, mode):
             mark(state_path, state, article, "DRAFT_ATTEMPT_STARTED", account=cfg["expected_channel"])
             draft = studio.create_draft(article)
             return mark(state_path, state, article, "DRAFT_VERIFIED", draft_url=draft)
-        if not previous or previous.get("status") != "DRAFT_VERIFIED":
-            raise ValueError("A verified draft is required; uncertain writes must be reconciled manually")
-        if previous.get("account") != cfg["expected_channel"] or not approved_for_publish(article):
-            raise ValueError("Account mismatch, missing approval/digest, or live opt-in")
-        link = studio.publish_draft(
-            article, previous["draft_url"],
-            lambda: mark(state_path, state, article, "PUBLISH_ATTEMPT_STARTED"))
+        if not previous or previous.get("account") != cfg["expected_channel"]:
+            raise ValueError("Missing ledger record or account mismatch")
+        if mode == "verify":
+            if previous.get("status") == "PUBLISHED_VERIFIED":
+                return previous
+            if previous.get("status") != "PUBLISH_SUBMITTED_UNVERIFIED":
+                raise ValueError("No known submitted permalink; reconcile in Studio without clicking publish")
+            link = canonical_public_url(previous["candidate_url"])
+        elif mode == "publish":
+            if previous.get("status") != "DRAFT_VERIFIED":
+                raise ValueError("A verified draft is required; uncertain writes must be reconciled manually")
+            if not approved_for_publish(article):
+                raise ValueError("Missing exact digest approval or live opt-in")
+            link = studio.submit_draft(
+                article, previous["draft_url"],
+                lambda: mark(state_path, state, article, "PUBLISH_ATTEMPT_STARTED"))
+            link = canonical_public_url(link)
+            # Save the observed permalink immediately, before any potentially delayed moderation check.
+            mark(state_path, state, article, "PUBLISH_SUBMITTED_UNVERIFIED", candidate_url=link)
+        else:
+            raise ValueError("Unknown mode")
+        studio.verify_public(article, link)
         return mark(state_path, state, article, "PUBLISHED_VERIFIED", live_url=link)
 
 
@@ -312,24 +399,33 @@ def inspect_dom(page):
     cookies, tokens, network requests, or full logged-in HTML are exported."""
     checked_dzen_url(page.url)
     return page.evaluate("""() => [...document.querySelectorAll(
-      'button,a[role="button"],input,textarea,[contenteditable="true"],[role="textbox"]'
+      'button,a[href],input,textarea,[contenteditable],[role="textbox"],h1,h2,article,main,[role="dialog"],[data-testid]'
     )].filter(e => e.getClientRects().length || e.type === 'file').map(e => ({
       tag: e.tagName.toLowerCase(), role: e.getAttribute('role'), type: e.getAttribute('type'),
       testid: e.getAttribute('data-testid'), id: e.id || null,
       aria: e.getAttribute('aria-label'), placeholder: e.getAttribute('placeholder'),
       editable: e.getAttribute('contenteditable'),
-      label: e.tagName === 'BUTTON' ? (e.innerText || '').trim().slice(0,120) : null
+      href_path: e.tagName === 'A' && e.origin === location.origin ? e.pathname : null,
+      classes: (e.getAttribute('class') || '').split(/\s+/).filter(Boolean).slice(0,8),
+      label: e.tagName === 'BUTTON' ? (e.innerText || '').trim().slice(0,120) : null,
+      css_candidates: [e.id ? "#" + CSS.escape(e.id) : null,
+        e.hasAttribute("data-testid") ? "[data-testid=" + JSON.stringify(e.getAttribute("data-testid")) + "]" : null,
+        e.hasAttribute("aria-label") ? e.tagName.toLowerCase() + "[aria-label=" + JSON.stringify(e.getAttribute("aria-label")) + "]" : null,
+        e.tagName.toLowerCase(), ...(e.getAttribute('class') || '').split(/\s+/).filter(Boolean).slice(0,5).map(c => e.tagName.toLowerCase() + '.' + CSS.escape(c))
+      ].filter(Boolean).map(selector => ({selector, count: document.querySelectorAll(selector).length}))
     }))""")
     
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("mode", choices=["inspect", "digest", "draft", "publish"])
+    p.add_argument("mode", choices=["inspect", "digest", "draft", "publish", "verify"])
     p.add_argument("--article", type=Path)
     p.add_argument("--config", type=Path, default=Path("local/config.json"))
     p.add_argument("--profile", type=Path, default=Path("local/chromium-profile"))
     p.add_argument("--state", type=Path, default=Path("local/ledger.json"))
     p.add_argument("--headless", action="store_true", help="Use only after headed validation")
+    p.add_argument("--inspect-url", default=STUDIO, help="Exact Dzen page to open for read-only inspection")
+    p.add_argument("--inspect-output", type=Path, default=Path("local/dom-inventory.json"))
     args = p.parse_args()
     if args.mode == "digest":
         if not args.article:
@@ -338,28 +434,51 @@ def main():
         print(json.dumps({"content_id": article["content_id"], "sha256": article["sha256"]}))
         return
     from playwright.sync_api import sync_playwright
-    args.profile.mkdir(parents=True, exist_ok=True)
+    cfg = None if args.mode == "inspect" else load_config(args.config, args.mode)
+    if args.mode != "inspect" and not args.article:
+        p.error("--article required")
+    args.profile.mkdir(parents=True, exist_ok=True, mode=0o700)
     with sync_playwright() as pw:
         ctx = pw.chromium.launch_persistent_context(str(args.profile.resolve()),
                                                    headless=args.headless)
         try:
             page = ctx.pages[0] if ctx.pages else ctx.new_page()
-            page.goto(STUDIO, wait_until="domcontentloaded")
+            if args.mode != "verify":
+                page.goto(checked_dzen_url(args.inspect_url if cfg is None else cfg.get("home_url", STUDIO)), wait_until="domcontentloaded")
             if args.mode == "inspect":
                 if args.headless:
                     raise ValueError("Inspect requires interactive Chromium")
-                input("Sign in if needed and navigate to the intended Studio screen, then press Enter here.")
-                # Operator may have opened a new tab during login.
-                page = ctx.pages[-1]
-                print(json.dumps(inspect_dom(page), ensure_ascii=False, indent=2))
+                captures = {}
+                print("Sign in manually in this dedicated browser. Navigate to each Studio screen. Do not publish.")
+                while True:
+                    stage = input("Snapshot name (home/editor/saved/preview/dialog/public) or q to quit: ").strip()
+                    if stage == "q":
+                        break
+                    if stage not in {"home", "editor", "saved", "preview", "dialog", "public"}:
+                        print("Choose a listed stage.")
+                        continue
+                    page = ctx.pages[-1]
+                    # Store DOM structure only in local inventory; never query cookies or storage.
+                    url = checked_dzen_url(page.url)
+                    captures[stage] = {"path": urlparse(url).path, "controls": inspect_dom(page)}
+                    atomic_json(args.inspect_output, captures)
+                    print(json.dumps({"stage": stage, "count": len(captures[stage]["controls"])}, ensure_ascii=False))
                 return
-            if not args.article:
-                p.error("--article required")
-            cfg = load_config(args.config)
             article = load_article(args.article)
             ctx.grant_permissions(["clipboard-read", "clipboard-write"], origin="https://dzen.ru")
-            result = run_article(Studio(page, cfg), article, cfg, args.state, args.mode)
-            print(json.dumps(result, ensure_ascii=False))
+            # A separate non-persistent, unauthenticated browser checks that the link is public.
+            public_browser = None
+            def public_page():
+                nonlocal public_browser
+                if public_browser is None:
+                    public_browser = pw.chromium.launch(headless=True)
+                return public_browser.new_page()
+            try:
+                result = run_article(Studio(page, cfg, public_page), article, cfg, args.state, args.mode)
+                print(json.dumps(result, ensure_ascii=False))
+            finally:
+                if public_browser:
+                    public_browser.close()
         finally:
             ctx.close()
 

@@ -17,7 +17,7 @@ HOME = """<!doctype html><div id=channel>GTMBE</div>
 EDITOR = """<!doctype html><div id=channel>GTMBE</div>
 <input id=title><div id=body contenteditable=true style='min-height:80px;border:1px solid'></div>
 <button id=save>Save draft</button><div id=saved hidden>Saved</div>
-<button id=publish>Publish</button><button id=confirm hidden>Confirm publication</button>
+<button id=publish>Publish</button><div id=audience hidden>Everyone</div><button id=confirm hidden>Confirm publication</button>
 <script>
 const title=document.querySelector('#title'), body=document.querySelector('#body');
 const existing=JSON.parse(localStorage.getItem('draft') || 'null');
@@ -26,7 +26,7 @@ document.querySelector('#save').onclick=()=>{
     localStorage.setItem('draft',JSON.stringify({title:title.value,html:body.innerHTML}));
     document.querySelector('#saved').hidden=false;
 };
-document.querySelector('#publish').onclick=()=>document.querySelector('#confirm').hidden=false;
+document.querySelector('#publish').onclick=()=>{document.querySelector('#confirm').hidden=false;document.querySelector('#audience').hidden=false;};
 document.querySelector('#confirm').onclick=()=>location.href='/studio/result';
 </script>"""
 RESULT = """<!doctype html><a id=published href='https://dzen.ru/a/fixture'>Article</a>"""
@@ -35,10 +35,10 @@ PUBLIC = """<!doctype html><h1>Fixture title</h1><article>Hello world.</article>
 
 class ChromiumFixtureTest(unittest.TestCase):
     def test_full_flow(self):
-        cfg = {"expected_channel": "GTMBE", "verified_on": "synthetic fixture only",
+        cfg = {"expected_channel": "GTMBE", "verified_on": "synthetic fixture only", "draft_url_pattern": r"/studio/editor/[^/]+", "expected_public_visibility": "Everyone",
                "selectors": {"channel": "#channel", "new_article": "#new", "title": "#title",
                              "body": "#body", "save_draft": "#save", "draft_saved": "#saved",
-                             "publish": "#publish", "publish_confirm": "#confirm",
+                             "publish": "#publish", "publish_confirm": "#confirm", "public_visibility": "#audience",
                              "published_link": "#published", "public_title": "h1", "public_body": "article"}}
         pages = {"/studio": HOME, "/studio/editor/fixture": EDITOR, "/studio/result": RESULT, "/a/fixture": PUBLIC}
         with tempfile.TemporaryDirectory() as tmp, sync_playwright() as pw:

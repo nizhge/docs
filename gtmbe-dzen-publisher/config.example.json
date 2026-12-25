@@ -17,6 +17,17 @@
     "publish_confirm": null,
     "published_link": null,
     "public_title": null,
-    "public_body": null
-  }
+    "public_body": null,
+    "editor_channel": null,
+    "preview_open": null,
+    "preview_title": null,
+    "preview_body": null,
+    "preview_close": null,
+    "public_visibility_select": null,
+    "public_visibility": null
+  },
+  "home_url": "https://dzen.ru/studio",
+  "draft_url_pattern": null,
+  "cover_stage": "editor",
+  "expected_public_visibility": null
 }

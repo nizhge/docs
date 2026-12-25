@@ -23,10 +23,14 @@ class FakeStudio:
         self.drafts += 1
         return "https://dzen.ru/studio/editor/test"
 
-    def publish_draft(self, article, draft_url, before_final):
+    def submit_draft(self, article, draft_url, before_final):
         before_final()
         self.publishes += 1
         return "https://dzen.ru/a/test"
+
+    def verify_public(self, article, url):
+        if getattr(self, "pending", False):
+            raise ValueError("Waiting for public availability")
 
 
 class PublisherTests(unittest.TestCase):
@@ -98,3 +102,17 @@ class PublisherTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 run_article(self.studio, approved, self.cfg, self.state_path, "publish")
         self.assertEqual(self.studio.publishes, 0)
+
+    def test_pending_publication_can_be_verified_without_resubmitting(self):
+        run_article(self.studio, self.a, self.cfg, self.state_path, "draft")
+        approved = {**self.a, "approval_state": "approved", "approved_sha256": self.a["sha256"]}
+        self.studio.pending = True
+        with patch.dict(os.environ, {"GTMBE_DZEN_AUTOPUBLISH": "true"}):
+            with self.assertRaises(ValueError):
+                run_article(self.studio, approved, self.cfg, self.state_path, "publish")
+            with self.assertRaises(ValueError):
+                run_article(self.studio, approved, self.cfg, self.state_path, "publish")
+        self.studio.pending = False
+        result = run_article(self.studio, approved, self.cfg, self.state_path, "verify")
+        self.assertEqual(result["status"], "PUBLISHED_VERIFIED")
+        self.assertEqual(self.studio.publishes, 1)

@@ -398,7 +398,7 @@ def inspect_dom(page):
     """Read-only structural inventory of author-visible controls; no field values,
     cookies, tokens, network requests, or full logged-in HTML are exported."""
     checked_dzen_url(page.url)
-    return page.evaluate("""() => [...document.querySelectorAll(
+    return page.evaluate(r"""() => [...document.querySelectorAll(
       'button,a[href],input,textarea,[contenteditable],[role="textbox"],h1,h2,article,main,[role="dialog"],[data-testid]'
     )].filter(e => e.getClientRects().length || e.type === 'file').map(e => ({
       tag: e.tagName.toLowerCase(), role: e.getAttribute('role'), type: e.getAttribute('type'),

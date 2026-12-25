@@ -53,3 +53,16 @@ Workflow: content generator -> owner-approved JSON (with GTMBE content_id) -> dr
 
 - Independent public implementation: https://github.com/Andrrreyiv/dzen-publish — reported channel route `/profile/editor/id/{channel_id}`, separate editable title/body and a publish-confirmation dialog. These are hints for calibration only. This adapter does not reuse coordinate-based clicks, automated terms acceptance, CDP exposure, or the source's channel identity.
 - Official author-channel announcement: https://t.me/s/zenforcreators/1909 — describes audience selection during publishing; verify the actual audience and exact selectors for GTMBE.
+
+## Node.js calibration fallback
+
+If Python Playwright is unavailable but Node.js Playwright is installed, the
+same dedicated Chromium profile can be calibrated using:
+
+    node inspect_browser.cjs local
+
+Install the official `playwright` Node package in the project environment if
+needed, or set PLAYWRIGHT_PACKAGE to an already-installed Playwright package
+directory. This tool only opens Dzen Studio and reads structural inventories
+on operator request. It does not automate login or publication. Keep the
+profile and inventory private in local/. Python remains the publishing engine.

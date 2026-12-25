@@ -23,3 +23,18 @@ jobs:
       - run: python -m playwright install --with-deps chromium
       - run: python -m unittest discover -s gtmbe-dzen-publisher/tests -v
       - run: python gtmbe-dzen-publisher/publisher.py digest --article gtmbe-dzen-publisher/article.example.json
+  inspector:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: gtmbe-dzen-publisher
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm install --no-save playwright
+      - run: npx playwright install --with-deps chromium
+      - run: node tests/test_inspector.cjs

@@ -62,7 +62,8 @@ same dedicated Chromium profile can be calibrated using:
     node inspect_browser.cjs local
 
 Install the official `playwright` Node package in the project environment if
-needed, or set PLAYWRIGHT_PACKAGE to an already-installed Playwright package
+needed (`npm install --no-save playwright`, then `npx playwright install chromium`),
+or set PLAYWRIGHT_PACKAGE to an already-installed compatible Playwright package
 directory. This tool only opens Dzen Studio and reads structural inventories
 on operator request. It does not automate login or publication. Keep the
 profile and inventory private in local/. Python remains the publishing engine.

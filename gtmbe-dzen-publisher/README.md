@@ -87,3 +87,48 @@ local/master-receipts.json uses content_id, platform, workflow_status,
 live_url and provider_post_id; candidate_url is distinct from a verified
 live_url. This is a local bridge, not an already-connected live master table
 or cron job. Do not enable schedules until the authenticated E2E test passes.
+
+## Mac always-on deployment (AmneziaVPN/system VPN)
+
+The Mac can be the runner; no VPS is required. Keep the current network
+settings intact. On macOS Amnezia's per-site split tunneling is IP/CIDR based:
+https://docs.amnezia.org/documentation/instructions/vpn-split-tunneling/
+Do not automatically alter VPN routes or guess CDN address ranges. Confirm
+any direct-route exceptions against the actual connection first and separately
+authorize that change. The health check reports whether the current OS route
+reaches Dzen/VK via TLS, not whether it is direct or tunneled. A successful
+check does not prove an authenticated editor session.
+
+From this directory, prepare a private local inbox/config and a LaunchAgent
+(every five minutes, no publication enabled by default):
+
+    python3 prepare_mac.py
+    python3 mac_runner.py
+
+Inspect local/runner-status.json. The default runner.json is monitor-only.
+To run at login, copy the generated plist into the standard macOS user
+LaunchAgents folder and load it from an interactive Terminal:
+
+    mkdir -p ~/Library/LaunchAgents
+    cp local/launchagents/com.gtmbe.dzen.runner.plist ~/Library/LaunchAgents/
+    plutil -lint ~/Library/LaunchAgents/com.gtmbe.dzen.runner.plist
+    launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.gtmbe.dzen.runner.plist
+    launchctl print gui/$(id -u)/com.gtmbe.dzen.runner
+
+If the job already exists, inspect it and reconcile before loading again.
+To stop: launchctl bootout gui/$(id -u)/com.gtmbe.dzen.runner.
+The job requires an awake Mac and a logged-in user. It does not change sleep
+settings or turn the VPN on/off. The profile lives under private local/.
+Use the intended Python virtual environment to run prepare_mac.py once
+Playwright and its matching Chromium are installed; the generated plist
+uses that Python interpreter.
+
+After an actual authorized Dzen draft / preview / cover E2E test, set
+draft_calibrated=true and mode=draft in local/runner.json to allow scheduled
+draft creation. Only after the exact approved test article was published and
+verified publicly, set live_e2e_verified=true, live_enabled=true, mode=live.
+Headless mode requires separate real-browser testing (headless_verified=true).
+Every article still needs exact digest approval before live submission.
+The runner never retries uncertain publication attempts, and checks a known
+submitted permalink without reposting. VK reachability is observational only;
+this runner does not publish to VK.
